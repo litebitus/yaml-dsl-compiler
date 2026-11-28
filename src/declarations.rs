@@ -32,7 +32,17 @@ pub struct Declarations {
     names: BTreeMap<String, BTreeMap<String, BTreeMap<String, Vec<Declaration>>>>,
     /// Scopes, and parent keys, a key declares every name of.
     every_name: BTreeMap<String, Vec<EveryNameKey>>,
+    /// By scope, then by a parent key with its delimiters mapped, each parent key
+    /// that maps to it.
+    delimiter_mapped_parent_keys: BTreeMap<String, BTreeMap<String, Vec<ParentKey>>>,
     ordered: Vec<Declared>,
+}
+
+/// A parent key of a scope named by its parent key, and the path to it.
+#[derive(Clone, Debug)]
+struct ParentKey {
+    key: String,
+    path: Vec<PathStep>,
 }
 
 /// A key that declares every name of a scope, or every name it can spell.
@@ -212,18 +222,38 @@ impl Declarations {
         let named_by_parent_key = scopes
             .get(&rule.scope_name)
             .is_some_and(|scope| scope.named_by_parent_key);
-        let parent_key = if named_by_parent_key {
+        let parent_key_step = if named_by_parent_key {
             path.iter()
+                .enumerate()
                 .rev()
                 .skip(1)
-                .find_map(|step| match step {
-                    PathStep::Key(key) => Some(key.clone()),
+                .find_map(|(index, step)| match step {
+                    PathStep::Key(key) => Some((index, key.clone())),
                     PathStep::Index(_) => None,
                 })
-                .unwrap_or_default()
         } else {
-            String::new()
+            None
         };
+        let parent_key = parent_key_step
+            .as_ref()
+            .map(|(_, key)| key.clone())
+            .unwrap_or_default();
+        let delimiter_mapped_parent_key =
+            delimiter_mapped(&parent_key, &rule.scope_key_delimiter_mapping);
+        if let Some((index, key)) = parent_key_step {
+            let parent_keys = self
+                .delimiter_mapped_parent_keys
+                .entry(rule.scope_name.clone())
+                .or_default()
+                .entry(delimiter_mapped_parent_key.clone())
+                .or_default();
+            if parent_keys.iter().all(|parent| parent.key != key) {
+                parent_keys.push(ParentKey {
+                    key,
+                    path: path[..=index].to_vec(),
+                });
+            }
+        }
         let spelling_segments = match (key_naming, rule.name_source) {
             _ if rule.declares_every_name => None,
             (KeyNaming::Spelling(spelling), NameSource::Key) => {
@@ -261,6 +291,8 @@ impl Declarations {
             self.ordered.push(Declared {
                 scope: rule.scope_name.clone(),
                 scope_key: (!parent_key.is_empty()).then(|| parent_key.clone()),
+                delimiter_mapped_scope_key: (!parent_key.is_empty())
+                    .then(|| delimiter_mapped_parent_key.clone()),
                 name: name.clone(),
                 key: key.unwrap_or_default().to_owned(),
                 path: path.to_vec(),
@@ -307,6 +339,42 @@ impl Declarations {
                         .is_none_or(|segments| spells(segments, name))
             })
         })
+    }
+
+    /// The parent key of `scope` a reference names by `delimiter_mapped_key`.
+    pub fn parent_key_of(&self, scope: &str, delimiter_mapped_key: &str) -> Option<&str> {
+        self.delimiter_mapped_parent_keys
+            .get(scope)?
+            .get(delimiter_mapped_key)?
+            .first()
+            .map(|parent| parent.key.as_str())
+    }
+
+    /// An error at each parent key of a scope that maps to the same text as
+    /// another, since a reference could not tell them apart.
+    pub fn delimiter_mapping_collisions(&self, document: &Value) -> Vec<Diagnostic> {
+        let mut diagnostics = Vec::new();
+        for by_mapped_key in self.delimiter_mapped_parent_keys.values() {
+            for (delimiter_mapped_key, parent_keys) in by_mapped_key {
+                if parent_keys.len() < 2 {
+                    continue;
+                }
+                let fenced_keys: Vec<String> = parent_keys
+                    .iter()
+                    .map(|parent| format!("`{}`", parent.key))
+                    .collect();
+                let message = format!(
+                    "{} map to the same `{delimiter_mapped_key}`",
+                    fenced_keys.join(", ")
+                );
+                for parent in parent_keys {
+                    let position = key_position_at(document, &parent.path)
+                        .unwrap_or_else(|| document.position.clone());
+                    diagnostics.push(Diagnostic::at(&position, message.clone()));
+                }
+            }
+        }
+        diagnostics
     }
 
     /// Every declaration of `scope`, by name.
@@ -390,6 +458,39 @@ fn spelled_name(name: String, spelling: NameSpelling) -> String {
     match spelling {
         NameSpelling::AsWritten => name,
         NameSpelling::DashesAsUnderscores => name.replace('-', "_"),
+    }
+}
+
+fn delimiter_mapped(parent_key: &str, delimiter_mapping: &BTreeMap<String, String>) -> String {
+    parent_key
+        .chars()
+        .map(|character| {
+            delimiter_mapping
+                .get(character.encode_utf8(&mut [0; 4]) as &str)
+                .cloned()
+                .unwrap_or_else(|| character.to_string())
+        })
+        .collect()
+}
+
+fn key_position_at(document: &Value, path: &[PathStep]) -> Option<Position> {
+    let (last_step, parent_steps) = path.split_last()?;
+    let mut holder = document;
+    for step in parent_steps {
+        holder = match (&holder.kind, step) {
+            (ValueKind::Map(entries), PathStep::Key(key)) => {
+                &entries.iter().find(|entry| &entry.key == key)?.value
+            }
+            (ValueKind::List(items), PathStep::Index(index)) => items.get(*index)?,
+            _ => return None,
+        };
+    }
+    match (&holder.kind, last_step) {
+        (ValueKind::Map(entries), PathStep::Key(key)) => entries
+            .iter()
+            .find(|entry| &entry.key == key)
+            .map(|entry| entry.key_position.clone()),
+        _ => None,
     }
 }
 

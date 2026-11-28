@@ -245,6 +245,7 @@ impl<'a> Expander<'a> {
                 return Reading::Reference(Reference {
                     scope: scope.to_owned(),
                     scope_key: None,
+                    delimiter_mapped_scope_key: None,
                     name: reading.name.clone(),
                     path: reading.path.clone(),
                     text: reading.text.clone(),
@@ -284,6 +285,7 @@ impl<'a> Expander<'a> {
             let reference = |target: Target| Reference {
                 scope: scope.to_owned(),
                 scope_key: None,
+                delimiter_mapped_scope_key: None,
                 name: reading.name.clone(),
                 path: reading.path.clone(),
                 text: reading.text.clone(),
@@ -758,6 +760,7 @@ impl<'a> Expander<'a> {
             let read_as_itself = Reference {
                 scope: self.loop_scope.clone().unwrap_or_default(),
                 scope_key: None,
+                delimiter_mapped_scope_key: None,
                 name: variable.clone(),
                 path: String::new(),
                 text: variable.clone(),

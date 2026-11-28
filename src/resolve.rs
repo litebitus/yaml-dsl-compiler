@@ -187,6 +187,7 @@ impl Resolution {
                     || expander.is_constant_body_key(&entry.key_position)
             },
         );
+        diagnostics.extend(declarations.delimiter_mapping_collisions(&expanded));
         let names = NameResolver {
             resolution: self,
             declarations: &declarations,
@@ -698,7 +699,8 @@ impl NameResolver<'_> {
             }
             return Reading::Reference(self.reference(reading, Target::Builtin));
         }
-        let scope_key = reading.scope_key.as_deref();
+        let scope_key = self.parent_key(reading);
+        let scope_key = scope_key.as_deref();
         match self.declarations.find(scope_name, scope_key, &reading.name) {
             Some(found) if self.declaration_visible(scope_name, scope, found, path) => {
                 Reading::Reference(self.reference(
@@ -720,10 +722,22 @@ impl NameResolver<'_> {
         }
     }
 
+    /// The parent key a reading's scope group names, through the delimiter mapping
+    /// of the declarations under it; the group as written where none maps to it.
+    fn parent_key(&self, reading: &NameReading<'_>) -> Option<String> {
+        let delimiter_mapped_key = reading.scope_key.as_deref()?;
+        let parent_key = self
+            .declarations
+            .parent_key_of(&reading.rule.scope_name, delimiter_mapped_key)
+            .unwrap_or(delimiter_mapped_key);
+        Some(parent_key.to_owned())
+    }
+
     fn reference(&self, reading: &NameReading<'_>, target: Target) -> Reference {
         Reference {
             scope: reading.rule.scope_name.clone(),
-            scope_key: reading.scope_key.clone(),
+            scope_key: self.parent_key(reading),
+            delimiter_mapped_scope_key: reading.scope_key.clone(),
             name: reading.name.clone(),
             path: reading.path.clone(),
             text: reading.text.clone(),
@@ -869,11 +883,19 @@ references:
         common_layer: Option<&str>,
         document: &str,
     ) -> Result<ResolvedUnit, Vec<Diagnostic>> {
+        resolve_layers_with(definition(), common_layer, document)
+    }
+
+    fn resolve_layers_with(
+        definition: DslDefinition,
+        common_layer: Option<&str>,
+        document: &str,
+    ) -> Result<ResolvedUnit, Vec<Diagnostic>> {
         let mut source = MemorySource::new().with_file("/root/dev/mock-dsl.yml", document);
         if let Some(common_layer) = common_layer {
             source = source.with_file("/root/mock-dsl.yml", common_layer);
         }
-        let resolution = Resolution::new(definition(), PathBuf::from("/root")).unwrap();
+        let resolution = Resolution::new(definition, PathBuf::from("/root")).unwrap();
         let unit = Unit {
             id: "dev/mock-dsl.yml".into(),
             file: PathBuf::from("/root/dev/mock-dsl.yml"),
@@ -1337,6 +1359,96 @@ references:
                 .any(|error| error.message.contains("reaches itself")),
             "{errors:?}"
         );
+    }
+
+    fn slash_mapped_definition() -> DslDefinition {
+        let mut definition = definition();
+        definition.declarations[1]
+            .scope_key_delimiter_mapping
+            .insert("/".to_owned(), "_".to_owned());
+        definition.references[0].pattern = r"^ref (?<type>[a-z_]+)\.(?<name>[a-z_]+)".to_owned();
+        definition
+    }
+
+    #[test]
+    fn a_reference_names_a_parent_key_with_its_delimiters_mapped() {
+        let resolved = resolve_layers_with(
+            slash_mapped_definition(),
+            None,
+            "mock/queue:\n  p:\n    a: 1\n  q:\n    b: ref mock_queue.p.a\n",
+        )
+        .unwrap();
+        let reference = resolved
+            .document
+            .get("mock/queue")
+            .unwrap()
+            .get("q")
+            .unwrap();
+        let ValueKind::Reference(reference) = &reference.get("b").unwrap().kind else {
+            panic!("{reference:?}")
+        };
+        assert_eq!(reference.scope_key.as_deref(), Some("mock/queue"));
+        assert_eq!(
+            reference.delimiter_mapped_scope_key.as_deref(),
+            Some("mock_queue")
+        );
+        assert!(matches!(reference.target, Target::Declaration { .. }));
+        let declared = &resolved.declarations[0];
+        assert_eq!(declared.scope_key.as_deref(), Some("mock/queue"));
+        assert_eq!(
+            declared.delimiter_mapped_scope_key.as_deref(),
+            Some("mock_queue")
+        );
+    }
+
+    #[test]
+    fn a_parent_key_with_no_delimiter_mapping_is_named_as_written() {
+        let resolved =
+            resolve_layers(None, "queue:\n  p:\n    a: 1\n  q:\n    b: ref queue.p\n").unwrap();
+        let ValueKind::Reference(reference) = &resolved
+            .document
+            .get("queue")
+            .unwrap()
+            .get("q")
+            .unwrap()
+            .get("b")
+            .unwrap()
+            .kind
+        else {
+            panic!("no reference")
+        };
+        assert_eq!(reference.scope_key.as_deref(), Some("queue"));
+        assert_eq!(
+            reference.delimiter_mapped_scope_key.as_deref(),
+            Some("queue")
+        );
+        assert_eq!(
+            resolved.declarations[0]
+                .delimiter_mapped_scope_key
+                .as_deref(),
+            Some("queue")
+        );
+    }
+
+    #[test]
+    fn parent_keys_that_map_to_the_same_text_are_an_error_at_each() {
+        let errors = resolve_layers_with(
+            slash_mapped_definition(),
+            None,
+            "mock/queue:\n  p:\n    a: 1\nmock_queue:\n  q:\n    a: 2\n",
+        )
+        .unwrap_err();
+        let at_lines: Vec<(usize, &str)> = errors
+            .iter()
+            .map(|error| {
+                (
+                    error.position.as_ref().unwrap().line,
+                    error.message.as_str(),
+                )
+            })
+            .collect();
+        let message = "`mock/queue`, `mock_queue` map to the same `mock_queue`";
+        assert_eq!(at_lines, [(1, message), (4, message)]);
     }
 
     #[test]
