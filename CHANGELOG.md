@@ -3,7 +3,7 @@
 ## Unreleased
 
 - Compiler
-  - A reference names a parent key with its delimiters mapped by the declaration rule's `scope_key_delimiter_mapping`; a declaration and a reference carry the key as written and as mapped, and parent keys mapping to the same text are an error at each.
+  - A reference names a declaration's qualified name, its parent key and its name, with their delimiters mapped by the declaration rule's `qualified_name_delimiter_mapping`; a declaration and a reference carry the key as written and as mapped, and parent keys, or names, mapping to the same text are an error at each.
 
 ## v0.3.1 — 2026-11-27
 

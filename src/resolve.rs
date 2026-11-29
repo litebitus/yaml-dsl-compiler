@@ -1364,7 +1364,7 @@ references:
     fn slash_mapped_definition() -> DslDefinition {
         let mut definition = definition();
         definition.declarations[1]
-            .scope_key_delimiter_mapping
+            .qualified_name_delimiter_mapping
             .insert("/".to_owned(), "_".to_owned());
         definition.references[0].pattern = r"^ref (?<type>[a-z_]+)\.(?<name>[a-z_]+)".to_owned();
         definition
@@ -1449,6 +1449,53 @@ references:
             .collect();
         let message = "`mock/queue`, `mock_queue` map to the same `mock_queue`";
         assert_eq!(at_lines, [(1, message), (4, message)]);
+    }
+
+    #[test]
+    fn a_reference_names_a_name_with_its_delimiters_mapped() {
+        let resolved = resolve_layers_with(
+            slash_mapped_definition(),
+            None,
+            "mock/queue:\n  p/x:\n    a: 1\n  q:\n    b: ref mock_queue.p_x.a\n",
+        )
+        .unwrap();
+        let ValueKind::Reference(reference) = &resolved
+            .document
+            .get("mock/queue")
+            .unwrap()
+            .get("q")
+            .unwrap()
+            .get("b")
+            .unwrap()
+            .kind
+        else {
+            panic!("no reference")
+        };
+        assert_eq!(reference.name, "p_x");
+        assert!(matches!(reference.target, Target::Declaration { .. }));
+        assert_eq!(resolved.declarations[0].name, "p_x");
+        assert_eq!(resolved.declarations[0].key, "p/x");
+    }
+
+    #[test]
+    fn names_that_map_to_the_same_text_are_an_error_at_each() {
+        let errors = resolve_layers_with(
+            slash_mapped_definition(),
+            None,
+            "mock/queue:\n  p/x:\n    a: 1\n  p_x:\n    a: 2\n",
+        )
+        .unwrap_err();
+        let at_lines: Vec<(usize, &str)> = errors
+            .iter()
+            .map(|error| {
+                (
+                    error.position.as_ref().unwrap().line,
+                    error.message.as_str(),
+                )
+            })
+            .collect();
+        let message = "`p/x`, `p_x` map to the same `p_x`";
+        assert_eq!(at_lines, [(2, message), (4, message)]);
     }
 
     #[test]

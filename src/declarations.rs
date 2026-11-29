@@ -35,7 +35,18 @@ pub struct Declarations {
     /// By scope, then by a parent key with its delimiters mapped, each parent key
     /// that maps to it.
     delimiter_mapped_parent_keys: BTreeMap<String, BTreeMap<String, Vec<ParentKey>>>,
+    /// By scope, then by parent key, then by a name with its delimiters mapped, each
+    /// name as the rule spells it that maps to it.
+    delimiter_mapped_names: BTreeMap<String, BTreeMap<String, BTreeMap<String, Vec<SpelledName>>>>,
     ordered: Vec<Declared>,
+}
+
+/// A name as its rule spells it, before its delimiters are mapped, and where it is
+/// declared.
+#[derive(Clone, Debug)]
+struct SpelledName {
+    name: String,
+    position: Position,
 }
 
 /// A parent key of a scope named by its parent key, and the path to it.
@@ -239,7 +250,7 @@ impl Declarations {
             .map(|(_, key)| key.clone())
             .unwrap_or_default();
         let delimiter_mapped_parent_key =
-            delimiter_mapped(&parent_key, &rule.scope_key_delimiter_mapping);
+            delimiter_mapped(&parent_key, &rule.qualified_name_delimiter_mapping);
         if let Some((index, key)) = parent_key_step {
             let parent_keys = self
                 .delimiter_mapped_parent_keys
@@ -258,7 +269,14 @@ impl Declarations {
             _ if rule.declares_every_name => None,
             (KeyNaming::Spelling(spelling), NameSource::Key) => {
                 let spelled = spelled_name(key_name(spelling, rule.key_token), rule.name_spelling);
-                Some(spelled.split(UNKNOWN_PART).map(str::to_owned).collect())
+                Some(
+                    spelled
+                        .split(UNKNOWN_PART)
+                        .map(|segment| {
+                            delimiter_mapped(segment, &rule.qualified_name_delimiter_mapping)
+                        })
+                        .collect(),
+                )
             }
             _ => None,
         };
@@ -287,7 +305,22 @@ impl Declarations {
             .cloned()
             .unwrap_or_else(|| value.position.clone());
         for name in names {
-            let name = spelled_name(name, rule.name_spelling);
+            let spelled = spelled_name(name, rule.name_spelling);
+            let name = delimiter_mapped(&spelled, &rule.qualified_name_delimiter_mapping);
+            let spelled_names = self
+                .delimiter_mapped_names
+                .entry(rule.scope_name.clone())
+                .or_default()
+                .entry(parent_key.clone())
+                .or_default()
+                .entry(name.clone())
+                .or_default();
+            if spelled_names.iter().all(|known| known.name != spelled) {
+                spelled_names.push(SpelledName {
+                    name: spelled,
+                    position: position.clone(),
+                });
+            }
             self.ordered.push(Declared {
                 scope: rule.scope_name.clone(),
                 scope_key: (!parent_key.is_empty()).then(|| parent_key.clone()),
@@ -371,6 +404,28 @@ impl Declarations {
                     let position = key_position_at(document, &parent.path)
                         .unwrap_or_else(|| document.position.clone());
                     diagnostics.push(Diagnostic::at(&position, message.clone()));
+                }
+            }
+        }
+        let names_by_mapped_name = self
+            .delimiter_mapped_names
+            .values()
+            .flat_map(|by_parent_key| by_parent_key.values());
+        for by_mapped_name in names_by_mapped_name {
+            for (delimiter_mapped_name, spelled_names) in by_mapped_name {
+                if spelled_names.len() < 2 {
+                    continue;
+                }
+                let fenced_names: Vec<String> = spelled_names
+                    .iter()
+                    .map(|spelled| format!("`{}`", spelled.name))
+                    .collect();
+                let message = format!(
+                    "{} map to the same `{delimiter_mapped_name}`",
+                    fenced_names.join(", ")
+                );
+                for spelled in spelled_names {
+                    diagnostics.push(Diagnostic::at(&spelled.position, message.clone()));
                 }
             }
         }
@@ -461,9 +516,8 @@ fn spelled_name(name: String, spelling: NameSpelling) -> String {
     }
 }
 
-fn delimiter_mapped(parent_key: &str, delimiter_mapping: &BTreeMap<String, String>) -> String {
-    parent_key
-        .chars()
+fn delimiter_mapped(text: &str, delimiter_mapping: &BTreeMap<String, String>) -> String {
+    text.chars()
         .map(|character| {
             delimiter_mapping
                 .get(character.encode_utf8(&mut [0; 4]) as &str)
