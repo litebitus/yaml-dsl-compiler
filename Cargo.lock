@@ -1263,9 +1263,9 @@ dependencies = [
 
 [[package]]
 name = "yaml-dsl-spec"
-version = "0.5.1-snapshot.20261129040343"
+version = "0.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1d9189d904cda1c9b90644debccb524af75dc964f3a4f74ec242a94f780f91f9"
+checksum = "3b8a5c727574c0da9589041699711093233690238569b64fcaeb4ea05a4f73cd"
 dependencies = [
  "fancy-regex 0.20.0",
  "jsonschema",
